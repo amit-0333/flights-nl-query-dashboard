@@ -1,19 +1,10 @@
 """
 anomaly_detection.py
 
-Finds unusual flights by comparing each flight to other flights on the
-SAME route (price, duration, number of stops), then asks Gemini to
-write a short plain-English explanation for the most severe anomalies.
-
-Design choices (kept deliberately simple + cheap):
-  - Detection itself is 100% local pandas/numpy math. No API calls,
-    no cost, can be re-run as many times as you like.
-  - Only the final, already-flagged anomalies are sent to Gemini,
-    and only the TOP_N most severe ones (see TOP_N below) — this
-    protects the free-tier quota.
-  - Each Gemini call gets just that one flight's numbers plus its
-    own route's average/spread. No cross-route comparison data is
-    sent, keeping each prompt small and cheap.
+Finds unusual flights by comparing each flight to other flights between
+the same two cities (price, duration, stops), then asks Groq to explain
+the most severe anomalies. Detection is local pandas math; only the
+TOP_N results are sent to Groq.
 """
 
 import re
@@ -23,13 +14,13 @@ import pandas as pd
 from mydb import DB
 from nl_query_layer import call_llm
 
-#  tunable settings 
+#  tunable settings
 Z_THRESHOLD = 2.0      # how many std devs away counts as "unusual"
 MIN_ROUTE_SIZE = 5     # ignore routes with too few flights to trust a z-score
-TOP_N = 8             # max anomalies to send to Gemini for explanation
+TOP_N = 8              # max anomalies to send to Groq for explanation
 
 
-#  step 1: get the data 
+#  step 1: get the data
 
 def fetch_flight_data():
     """Pulls the columns needed for anomaly detection into a DataFrame."""
@@ -39,7 +30,7 @@ def fetch_flight_data():
     return df
 
 
-#  step 2: turn messy text columns into numbers 
+#  step 2: turn messy text columns into numbers
 
 def parse_duration_to_minutes(duration_str):
     """'2h 50m' -> 170. Handles missing hour or minute parts."""
@@ -76,7 +67,7 @@ def parse_stops_to_int(stops_str):
     return None
 
 
-#  step 3: z-scores per route 
+#  step 3: z-scores per route
 
 def compute_zscores(df):
     df = df.copy()
@@ -84,10 +75,7 @@ def compute_zscores(df):
     df["stops_num"] = df["Total_stops"].apply(parse_stops_to_int)
     df = df.dropna(subset=["Price", "duration_minutes", "stops_num"])
 
-    # Compute per-route mean/std/size once, then merge back onto every row.
-    # (Using groupby().agg() + merge() instead of groupby().apply() — newer
-    # pandas versions can silently drop the grouping column when using
-    # .apply(), which caused a KeyError on 'Route' further down the pipeline.)
+    # agg() + merge() instead of groupby().apply(), which can drop 'Route'
     stats = df.groupby("Route").agg(
         price_mean=("Price", "mean"),
         price_std=("Price", "std"),
@@ -107,8 +95,7 @@ def compute_zscores(df):
     df["duration_z"] = safe_z(df["duration_minutes"], df["duration_mean"], df["duration_std"])
     df["stops_z"] = safe_z(df["stops_num"], df["stops_mean"], df["stops_std"])
 
-    # Routes where every flight is identical (std == 0 or NaN) can't have a
-    # meaningful z-score — treat those as "not anomalous" rather than NaN/inf.
+    # identical flights on a route give NaN/inf: treat as not anomalous
     for z_col in ["price_z", "duration_z", "stops_z"]:
         df[z_col] = df[z_col].replace([float("inf"), float("-inf")], 0.0).fillna(0.0)
 
@@ -119,7 +106,7 @@ def compute_zscores(df):
     return df
 
 
-#  step 4: flag + score severity 
+#  step 4: flag + score severity
 
 def flag_anomalies(df, z_threshold=Z_THRESHOLD, min_route_size=MIN_ROUTE_SIZE):
     df = df[df["route_size"] >= min_route_size].copy()
@@ -144,7 +131,7 @@ def flag_anomalies(df, z_threshold=Z_THRESHOLD, min_route_size=MIN_ROUTE_SIZE):
     return anomalies
 
 
-#  step 5: Gemini explanation (only for top N) 
+#  step 5: Groq explanation (only for top N)
 
 def build_explanation_prompt(row):
     return f"""A flight on route {row['Route']} was flagged as a pricing/routing anomaly.
@@ -165,18 +152,13 @@ above — do not invent extra facts."""
 
 
 def generate_explanation(row, retries=2, retry_delay_seconds=8):
-    """
-    Calls Gemini for one explanation. Free-tier Gemini has a per-minute
-    rate limit, and firing many calls back-to-back can hit it partway
-    through a batch. If that happens, wait a bit and retry before
-    giving up on this particular row.
-    """
+    """Calls Groq for one explanation, retrying if rate limited."""
     prompt = build_explanation_prompt(row)
 
     last_error = None
     for attempt in range(retries + 1):
         try:
-            return call_llm(prompt, max_tokens=120).strip()
+            return call_llm(prompt, max_tokens=600).strip()
         except Exception as e:
             last_error = e
             error_text = str(e).lower()
@@ -189,14 +171,10 @@ def generate_explanation(row, retries=2, retry_delay_seconds=8):
     return f"(explanation unavailable: {last_error})"
 
 
-#  main entry point 
+#  main entry point
 
 def detect_anomalies(top_n=TOP_N, z_threshold=Z_THRESHOLD, min_route_size=MIN_ROUTE_SIZE):
-    """
-    Runs the full pipeline: fetch -> parse -> z-score -> flag -> explain.
-    Returns a DataFrame of the top_n most severe anomalies, with an
-    'explanation' column filled in by Gemini.
-    """
+    """fetch -> parse -> z-score -> flag -> explain."""
     df = fetch_flight_data()
     df = compute_zscores(df)
     anomalies = flag_anomalies(df, z_threshold, min_route_size)
@@ -207,7 +185,7 @@ def detect_anomalies(top_n=TOP_N, z_threshold=Z_THRESHOLD, min_route_size=MIN_RO
     for i, (_, row) in enumerate(top.iterrows()):
         explanations.append(generate_explanation(row))
         if i < len(top) - 1:
-            time.sleep(2)  # small pause between calls to stay under free-tier rate limits
+            time.sleep(2)  # stay under free-tier rate limits
     top["Explanation"] = explanations
 
     top["Duration (min)"] = top["duration_minutes"].round(0).astype(int)

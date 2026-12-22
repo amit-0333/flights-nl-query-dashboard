@@ -3,6 +3,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 from mydb import DB
+from anomaly_detection import parse_duration_to_minutes
 
 db = DB()
 
@@ -17,7 +18,6 @@ st.sidebar.title('**flights analytics**')
 user_option = st.sidebar.selectbox('**Menu**', ['Select One', 'Check Flights', 'Show Analytics', 'Ask AI', 'Anomaly Alerts'])
 
 
-
 if user_option == 'Check Flights':
     st.title("Check Flights")
 
@@ -29,6 +29,10 @@ if user_option == 'Check Flights':
         dest = st.selectbox('choose destination', sorted(destination))
 
     if st.button('show'):
+        st.session_state["search"] = (src, dest)
+
+    # remembered, so sorting and filtering don't wipe the results
+    if st.session_state.get("search") == (src, dest):
         data = db.fetch_all_flights(src, dest)
 
         if len(data) == 0:
@@ -46,7 +50,7 @@ if user_option == 'Check Flights':
             if sort_by == 'Price':
                 df = df.sort_values('Price')
             elif sort_by == 'Duration':
-                df = df.sort_values('Duration')
+                df = df.sort_values('Duration', key=lambda s: s.map(parse_duration_to_minutes))
 
             airlines = df['Airline'].unique().tolist()
             selected_airlines = st.multiselect('Filter by Airline', airlines, default=airlines)
@@ -54,11 +58,10 @@ if user_option == 'Check Flights':
 
             def highlight_cheapest(row):
                 if row['Price'] == df['Price'].min():
-                    return ['background-color: #d4edda'] * len(row)
+                    return ['background-color: #d4edda; color: black'] * len(row)
                 return [''] * len(row)
 
             st.dataframe(df.style.apply(highlight_cheapest, axis=1), width='stretch')
-
 
 
 elif user_option == 'Show Analytics':
@@ -130,8 +133,11 @@ elif user_option == 'Ask AI':
     engine = get_engine()
 
     st.title("Ask a question about the flights data")
-    user_question = st.text_input("e.g. 'Which airline has the most flights from Delhi?'")
-    if user_question:
+    with st.form("ask_form"):
+        user_question = st.text_input("e.g. 'Which airline has the most flights from Delhi?'")
+        asked = st.form_submit_button("Ask")
+
+    if asked and user_question.strip():
         with st.spinner("Thinking..."):
             result = ask_question(user_question, engine)
         st.write(result["explanation"])
@@ -159,14 +165,14 @@ elif user_option == 'Anomaly Alerts':
         else:
             st.success(f"Found {len(results)} flagged flights.")
 
-            severity_order = {"High": 0, "Medium": 1, "Low": 2}
-
             def highlight_severity(row):
                 color = {"High": "#f8d7da", "Medium": "#fff3cd", "Low": "#d4edda"}[row["Severity"]]
-                return [f"background-color: {color}"] * len(row)
+                return [f"background-color: {color}; color: black"] * len(row)
 
             st.dataframe(
-                results.style.apply(highlight_severity, axis=1),
+                results.style
+                .apply(highlight_severity, axis=1)
+                .format({"Price Z": "{:.2f}", "Duration Z": "{:.2f}", "Stops Z": "{:.2f}"}),
                 width='stretch',
             )
 
@@ -191,7 +197,6 @@ else:
     domestic flight data across India. It helps users search for flights and discover 
     meaningful insights from the data.
     """)
-
 
     col1, col2 = st.columns(2)
 
@@ -226,9 +231,8 @@ else:
     | Backend | Python + mysql-connector |
     | Processing | Pandas |
     | Charts | Plotly |
+    | AI | Groq |
     | Dashboard | Streamlit |
     """)
-
-
 
     st.caption("Built by Amit | Indian Flight Analytics Dashboard")

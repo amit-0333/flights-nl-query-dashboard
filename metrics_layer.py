@@ -1,30 +1,14 @@
 """
 metrics_layer.py
 
-A "semantic layer" — one place where every business metric used across the
-app is defined exactly once, with its official SQL. Both the dashboard
-(KPI cards) and the AI chatbot (Ask AI) are made to read from these same
-definitions, so their numbers can never quietly disagree with each other.
-
-This file does not touch mydb.py or change anything about how the raw
-flight-search / chart data is fetched — it only covers "official" summary
-metrics (totals, averages, top values), the kind of number that shows up
-on a KPI card or gets asked about in the chatbot.
+One place where every business metric is defined exactly once, so the
+dashboard and the AI chatbot can never disagree.
 """
+
+import re
 
 import pandas as pd
 from nl_query_layer import get_engine
-
-# ---------------------------------------------------------------------
-# Metric definitions — the single source of truth.
-#
-# Each metric has:
-#   sql      - the one official query that defines this metric
-#   kind     - "scalar" (one number) or "table" (a small result set)
-#   label    - human-readable name, used in display and in explanations
-#   aliases  - phrases that, if found in a user's question, mean
-#              "this question is asking for this metric"
-# ---------------------------------------------------------------------
 
 METRICS = {
     "total_flights": {
@@ -120,26 +104,30 @@ def run_metric(metric_key):
 
 
 def get_scalar_metric(metric_key):
-    """For 'scalar' metrics — runs the query and returns just the single value."""
+    """For 'scalar' metrics, returns just the single value."""
     df = run_metric(metric_key)
     return df.iloc[0, 0]
 
 
+FILLER = {"what", "is", "the", "are", "there", "how", "many", "total", "number",
+          "of", "in", "dataset", "show", "me", "give", "tell", "overall", "please"}
+
+
+def _core(text):
+    """The words of a question that carry meaning."""
+    words = re.findall(r"[a-z0-9%\-]+", text.lower().replace("what's", "what is"))
+    return " ".join(w for w in words if w not in FILLER)
+
+
 def match_question_to_metric(question):
     """
-    Very lightweight keyword matching: if the question contains a phrase
-    that's a known alias for a metric, return that metric's key. Otherwise
-    return None, meaning "no official metric matches — let the LLM write
-    custom SQL instead."
-
-    Deliberately simple (substring matching, not NLU) — good enough to
-    demonstrate the concept without adding fragile complexity.
+    Matches only when the whole question is a known metric. Anything with a
+    filter ("from Delhi", "of IndiGo") goes to the LLM instead.
     """
-    question_lower = question.lower()
+    asked = _core(question)
     for metric_key, metric in METRICS.items():
-        for alias in metric["aliases"]:
-            if alias in question_lower:
-                return metric_key
+        if any(asked == _core(alias) for alias in metric["aliases"]):
+            return metric_key
     return None
 
 

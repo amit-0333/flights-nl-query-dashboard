@@ -1,19 +1,20 @@
+import os
+
 import mysql.connector
+from dotenv import load_dotenv
+
+load_dotenv()
+
 
 class DB:
     def __init__(self):
-        try:
-            self.conn = mysql.connector.connect(
-                host="localhost",
-                user="root",
-                password="@yourpassword",
-                database="flights"
-            )
-            print('Database Connected Successfully')
-            self.cursor = self.conn.cursor()
-        except:
-            print("Database Connection Error")
-
+        self.conn = mysql.connector.connect(
+            host="localhost",
+            user=os.environ.get("DB_USER", "root"),
+            password=os.environ["DB_PASSWORD"],
+            database="flights",
+        )
+        self.cursor = self.conn.cursor()
 
     def fetch_city_name(self):
         source=[]
@@ -22,7 +23,6 @@ class DB:
 
         for item in data:
             source.append(item[0])
-        #print(source)
 
         destination=[]
         dest=self.cursor.execute("SELECT DISTINCT(destination) FROM flights")
@@ -30,10 +30,8 @@ class DB:
 
         for item in data:
             destination.append(item[0])
-        #print(destination)
 
         return source, destination
-    
 
     def fetch_all_flights(self,source,destination):
         self.cursor.execute("""
@@ -41,12 +39,12 @@ class DB:
             route,dep_time,Arrival_time,
             Duration,Total_stops,Price
             FROM flights
-            WHERE Source = '{}' AND destination = '{}'
-            """.format(source,destination))
-        
+            WHERE Source = %s AND destination = %s
+            """, (source, destination))
+
         data=self.cursor.fetchall()
         return data
-    
+
     def airline_frequncy(self):
         airline=[]
         frequency=[]
@@ -61,9 +59,8 @@ class DB:
             frequency.append(f)
 
         return airline,frequency
-    
-    def busy_airport(self):
 
+    def busy_airport(self):
         city = []
         frequency = []
 
@@ -78,8 +75,6 @@ class DB:
             city.append(c)
             frequency.append(f)
         return city,frequency
-    
-
 
     def daily_frequency(self):
         self.cursor.execute("""
@@ -96,9 +91,9 @@ class DB:
         for d, f in data:
             date.append(d)
             frequency.append(f)
-        
+
         return date, frequency
-    
+
     def avg_price_per_airline(self):
         self.cursor.execute("""
             SELECT airline, ROUND(AVG(Price), 0)
@@ -117,7 +112,6 @@ class DB:
 
         return airline, price
 
-
     def fetch_kpi(self):
         self.cursor.execute("SELECT COUNT(*) FROM flights")
         total_flights = self.cursor.fetchone()[0]
@@ -132,7 +126,6 @@ class DB:
         avg_price = self.cursor.fetchone()[0]
 
         return total_flights, total_airlines, total_routes, avg_price
-
 
     def fetch_busiest_routes(self):
         self.cursor.execute("""
@@ -149,15 +142,15 @@ class DB:
             route.append(r)
             frequency.append(f)
         return route, frequency
-    
+
     def fetch_all_flights_raw(self):
         self.cursor.execute("""
-            SELECT airline, route, Price, Duration, Total_stops
+            SELECT airline, CONCAT(Source, ' → ', destination),
+                   Price, Duration, Total_stops
             FROM flights
         """)
         data = self.cursor.fetchall()
         return data
-
 
     def fetch_covid_impact(self):
         self.cursor.execute("""
@@ -173,10 +166,6 @@ class DB:
             year.append(y)
             frequency.append(f)
         return year, frequency
-
-
-
-        
 
 
 if __name__ == "__main__":
